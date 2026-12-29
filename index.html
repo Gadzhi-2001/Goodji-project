@@ -561,15 +561,22 @@
                             <p class="summary__loyalty" data-role="loyalty" hidden></p>
                             <p class="summary__message" data-role="message" hidden></p>
                             <button class="btn btn--primary btn--block" type="submit" data-role="submit">Отправить заявку</button>
-                            <p class="summary__note">Бронь станет окончательной после нашего подтверждения — позвоним или напишем в WhatsApp.</p>
+                            <p class="summary__note">После отправки заявки вы увидите статус брони здесь и сможете подключить уведомления в Telegram.</p>
                             <p class="summary__note">Отправляя заявку, вы соглашаетесь на обработку персональных данных по <a href="./privacy/" target="_blank">политике конфиденциальности</a>.</p>
                         </div>
                     </form>
 
                     <div class="success" id="booking-success" hidden>
-                        <div class="success__icon" aria-hidden="true">✓</div>
-                        <h3 class="success__title">Заявка отправлена!</h3>
-                        <p class="success__text" data-role="success-text"></p>
+                        <div role="status" aria-live="polite" aria-atomic="true">
+                            <div class="success__icon" aria-hidden="true">✓</div>
+                            <h3 class="success__title">Заявка отправлена!</h3>
+                            <p class="success__text" data-role="success-text"></p>
+                        </div>
+                        <div class="success__text" data-role="subscribe" hidden>
+                            <a class="btn btn--primary" target="_blank" rel="noopener noreferrer" data-role="subscribe-link">Получить ответ в Telegram</a>
+                            <p class="summary__note">Откройте бота и нажмите «Старт». Ссылка только для вас.</p>
+                        </div>
+                        <p class="success__text" data-role="status-error" hidden></p>
                         <button class="btn btn--secondary" type="button" id="booking-restart">Забронировать ещё</button>
                     </div>
                 </div>
@@ -1303,6 +1310,6 @@
     </footer>
 
     <script src="./script.js?v=20261011-3"></script>
-    <script src="./booking.js?v=20261017c"></script>
+    <script src="./booking.js?v=20261230a"></script>
 </body>
 </html>

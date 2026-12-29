@@ -415,7 +415,7 @@
         try {
             const res = await fetch(`${API}/book`, {
                 method: "POST",
-                headers: { "content-type": "application/json", ...(usePackage ? { authorization: `Bearer ${state.token}` } : {}) },
+                headers: { "content-type": "application/json", ...(state.token ? { authorization: `Bearer ${state.token}` } : {}) },
                 body: JSON.stringify({
                     locationId: state.locationId,
                     serviceId: state.serviceId,
@@ -438,7 +438,7 @@
             if (res.ok && data.ok) {
                 if (data.package) state.packageMinutes -= option().minutes;
                 saveContacts(name, phone);
-                showSuccess(data.kind, phone, data.telegram);
+                showSuccess(data);
                 return;
             }
             if (data.error === "package_insufficient") {
@@ -465,16 +465,102 @@
         }
     });
 
-    function showSuccess(kind, phone, viaTelegram) {
-        const day = state.slots?.find((d) => d.date === state.date);
-        const confirm = viaTelegram ? "Подтверждение придёт в чат с ботом." : `Подтвердим бронь в течение часа — позвоним или напишем в WhatsApp на номер ${phone}.`;
-        const text = kind === "request" || state.noDate || !state.time
-            ? "Мы свяжемся с вами, чтобы обсудить детали, дату и стоимость."
-            : `${day?.long ?? ""}, ${range(state.time)}. ${confirm}`;
-        if (tgApp) tgApp.HapticFeedback?.notificationOccurred("success");
-        document.querySelector('[data-role="success-text"]').textContent = text;
+    const success = document.getElementById("booking-success");
+    const receiptKey = "luma-book-receipt";
+    const subscribe = success.querySelector('[data-role="subscribe"]');
+    const statusError = success.querySelector('[data-role="status-error"]');
+    let activeReceipt = null;
+    let timer;
+
+    function track(receipt) {
+        clearTimeout(timer);
+        activeReceipt = receipt;
+        try {
+            if (receipt) sessionStorage.setItem(receiptKey, receipt);
+            else sessionStorage.removeItem(receiptKey);
+        } catch { /* в приватном режиме статус доступен до обновления страницы */ }
+    }
+
+    function displayStatus(title, text, icon, offerTelegram = false) {
+        for (const [selector, value] of [[".success__title", title], [".success__text", text], [".success__icon", icon]]) {
+            const node = success.querySelector(selector);
+            if (node.textContent !== value) node.textContent = value;
+        }
+        show(statusError, false);
+        show(subscribe, offerTelegram && Boolean(activeReceipt));
+        if (!subscribe.hidden) {
+            const bot = state.config.botUsername || "luma_studiobot";
+            subscribe.querySelector("a").href = `https://t.me/${bot}?start=b_${activeReceipt}`;
+        }
         show(form, false);
-        show(document.getElementById("booking-success"), true);
+        show(success, true);
+    }
+
+    function renderStatus({ status, when, telegram }) {
+        if (status === "confirmed") {
+            displayStatus("Бронь подтверждена!", `${when}. Ждём вас в Luma Studio!`, "✓", !telegram);
+        } else if (status === "cancelled") {
+            displayStatus("Бронь отменена", `${when}. Выберите другое время или свяжитесь с нами.`, "×");
+        } else if (status === "completed") {
+            displayStatus("Запись завершена", `${when}. Спасибо, что выбрали Luma Studio!`, "✓");
+        } else if (status === "tentative") {
+            const hint = telegram ? "Ответ придёт и в Telegram." : "Можно подключить уведомление в Telegram.";
+            displayStatus("Ждём подтверждения", `${when}. Статус обновится автоматически. ${hint}`, "…", !telegram);
+        }
+    }
+
+    async function checkStatus() {
+        clearTimeout(timer);
+        const receipt = activeReceipt;
+        if (!receipt || document.hidden) return;
+        try {
+            const res = await fetch(`${API}/booking-status`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ receipt }),
+                signal: AbortSignal.timeout?.(10000),
+            });
+            const data = await res.json();
+            if (receipt !== activeReceipt) return;
+            if (res.status === 404) {
+                track(null);
+                displayStatus("Проверка статуса недоступна", "Уточните статус в личном кабинете или свяжитесь со студией.", "i");
+                return;
+            }
+            if (!res.ok) throw new Error("status");
+            renderStatus(data);
+            if (data.status !== "tentative") return;
+        } catch {
+            if (receipt !== activeReceipt) return;
+            statusError.textContent = "Не удалось обновить статус. Повторим автоматически.";
+            show(statusError, true);
+        }
+        timer = setTimeout(checkStatus, 10000);
+    }
+
+    document.addEventListener("visibilitychange", checkStatus);
+
+    function showSuccess(data) {
+        if (tgApp) tgApp.HapticFeedback?.notificationOccurred("success");
+        // Ссылка из прайса после перезагрузки должна открыть статус, а не новый заказ.
+        const url = new URL(location.href);
+        if (url.searchParams.has("service")) {
+            url.searchParams.delete("service");
+            history.replaceState(history.state, "", url);
+        }
+        if (data.kind === "request" || state.noDate || !state.time) {
+            displayStatus("Запрос отправлен!", "Мы свяжемся с вами, чтобы обсудить детали, дату и стоимость.", "✓");
+        } else {
+            const day = state.slots?.find((d) => d.date === state.date);
+            const when = `${day?.long ?? ""}, ${range(state.time)}`;
+            if (data.receipt) {
+                track(data.receipt);
+                renderStatus({ status: "tentative", when, telegram: data.telegram });
+                checkStatus();
+            } else {
+                displayStatus("Заявка отправлена!", when + (data.telegram ? ". Ответ придёт в Telegram." : ". Ожидайте подтверждения студии."), "✓");
+            }
+        }
         scrollTo("booking");
     }
 
@@ -503,7 +589,18 @@
 
         // Ссылка вида /?service=rent_pro#booking (в т.ч. редирект со старой /book) сразу открывает нужную услугу.
         const preset = pendingService ?? new URLSearchParams(location.search).get("service");
-        if (preset) selectService(preset);
+        if (preset) {
+            track(null);
+            selectService(preset);
+        } else {
+            let receipt;
+            try { receipt = sessionStorage.getItem(receiptKey); } catch { /* приватный режим */ }
+            if (receipt) {
+                track(receipt);
+                displayStatus("Проверяем статус брони", "Загружаем данные вашей заявки…", "…");
+                checkStatus();
+            }
+        }
     }
 
     // Кнопки тарифов: <a href="#booking" data-book-service="rent_pro"> — прокрутка к форме с выбранной услугой.
@@ -521,6 +618,7 @@
     });
 
     function restart() {
+        track(null);
         state.time = null;
         state.noDate = false;
         state.startedAt = Date.now();
