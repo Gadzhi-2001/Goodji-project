@@ -13,6 +13,7 @@
         config: null,
         locationId: null,
         serviceId: null,
+        room: "",
         option: null,
         extras: new Set(),
         date: null,
@@ -101,15 +102,18 @@
         );
     }
 
+    // У пакетов под ключ карточка и форма используют один состав. Время и цены по-прежнему берём из API.
+    const offers = window.lumaServices?.flatMap(group => group.items);
     function renderServices() {
         role("services").replaceChildren(
-            ...state.config.services.map((s) =>
-                choice("service", s.id, s.id === state.serviceId, [
-                    el("span", { class: "choice__title", text: s.title }),
-                    el("span", { class: "choice__desc", text: s.description }),
+            ...state.config.services.map((s) => {
+                const item = offers?.find(item => item.bookingId === s.id);
+                return choice("service", s.id, s.id === state.serviceId, [
+                    el("span", { class: "choice__title", text: item?.title ?? s.title }),
+                    el("span", { class: "choice__desc", text: item?.subtitle ?? s.description }),
                     el("span", { class: "choice__price", text: priceFrom(s) }),
-                ]),
-            ),
+                ]);
+            }),
         );
     }
 
@@ -194,7 +198,8 @@
 
         const rows = [
             state.config.locations.length > 1 ? ["Локация", location?.name] : null,
-            ["Формат", s.title],
+            state.room ? ["Пожелание", state.room] : null,
+            ["Формат", offers?.find(item => item.bookingId === s.id)?.title ?? s.title],
             s.custom && extras ? ["Наполнение", extras] : null,
             ["Время", o.label],
             ["Когда", state.noDate ? "Дата пока не определена" : `${day?.long ?? ""}, ${range(state.time)}`],
@@ -273,7 +278,7 @@
         render();
     }
 
-    function selectService(id) {
+    function selectService(id, presetOption) {
         const s = state.config.services.find((x) => x.id === id);
         if (!s) return;
         if (state.serviceId !== id) {
@@ -283,11 +288,33 @@
             state.time = null;
             state.noDate = false;
         }
+        if (Number.isInteger(presetOption) && s.options[presetOption] && state.option !== presetOption) {
+            state.option = presetOption;
+            state.time = null;
+            state.noDate = false;
+        }
         render();
         if (state.option !== null) loadSlots();
     }
 
     // ---------- события ----------
+
+    // Все фоны используют один календарь студии. Пожелание передаём отдельно от текста гостя.
+    function setRoom(name) {
+        state.room = name;
+        role("background").textContent = name;
+        show(role("preference"), Boolean(name));
+        if (option() && (state.time || state.noDate)) renderSummary();
+    }
+
+    document.addEventListener("luma:room", (event) => {
+        if (!success.hidden) {
+            restart();
+            render();
+            loadSlots();
+        }
+        setRoom(event.detail);
+    });
 
     form.addEventListener("click", (event) => {
         const button = event.target.closest("[data-action]");
@@ -296,6 +323,9 @@
         setMessage("");
 
         switch (action) {
+            case "clear-room":
+                setRoom("");
+                break;
             case "location":
                 state.locationId = value;
                 state.time = null;
@@ -392,7 +422,7 @@
 
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (state.submitting) return;
+        if (state.submitting || !option() || !(state.noDate || state.time)) return;
 
         const name = form.elements.name.value.trim();
         const phone = form.elements.phone.value.trim();
@@ -419,12 +449,15 @@
                 body: JSON.stringify({
                     locationId: state.locationId,
                     serviceId: state.serviceId,
-                    option: state.option,
+                    option: option().apiIndex ?? state.option,
                     date: state.noDate ? undefined : state.date,
                     time: state.noDate ? undefined : state.time,
                     noDate: state.noDate,
                     extras: [...state.extras],
-                    comment: form.elements.comment.value.trim(),
+                    comment: [
+                        state.room ? `Пожелание к съёмке — ${state.room}.` : "",
+                        form.elements.comment.value.trim(),
+                    ].filter(Boolean).join("\n"),
                     name,
                     phone,
                     website: form.elements.website.value,
@@ -571,6 +604,12 @@
             const res = await fetch(`${API}/config`);
             if (!res.ok) throw new Error(String(res.status));
             state.config = await res.json();
+            // Сначала показываем короткие варианты. В заявку возвращаем исходный индекс сервера.
+            for (const s of state.config.services) {
+                if (s.options.some((o, i) => i > 0 && o.minutes < s.options[i - 1].minutes)) {
+                    s.options = s.options.map((o, apiIndex) => ({ ...o, apiIndex })).sort((a, b) => a.minutes - b.minutes);
+                }
+            }
         } catch {
             show(document.getElementById("booking-loading"), false);
             show(document.getElementById("booking-error"), true);
@@ -578,6 +617,7 @@
         }
 
         const tgLink = document.querySelector('[data-role="tg-link"]');
+        document.dispatchEvent(new CustomEvent("luma:services", { detail: state.config.services }));
         if (tgLink && state.config.botUsername) tgLink.href = `https://t.me/${state.config.botUsername}`;
         state.locationId = state.config.locations[0]?.id ?? null;
         restoreContacts();
@@ -588,10 +628,10 @@
         render();
 
         // Ссылка вида /?service=rent_pro#booking (в т.ч. редирект со старой /book) сразу открывает нужную услугу.
-        const preset = pendingService ?? new URLSearchParams(location.search).get("service");
+        const preset = pendingService?.id ?? new URLSearchParams(location.search).get("service");
         if (preset) {
             track(null);
-            selectService(preset);
+            selectService(preset, pendingService?.option);
         } else {
             let receipt;
             try { receipt = sessionStorage.getItem(receiptKey); } catch { /* приватный режим */ }
@@ -609,15 +649,20 @@
         const link = event.target.closest("[data-book-service]");
         if (!link) return;
         const id = link.dataset.bookService;
-        if (state.config) {
+        const presetOption = Number(link.dataset.bookOption);
+        if (state.config && (!form.hidden || !success.hidden)) {
             restart();
-            selectService(id);
+            selectService(id, presetOption);
         } else {
-            pendingService = id;
+            pendingService = { id, option: presetOption };
         }
     });
 
     function restart() {
+        if (!success.hidden) {
+            setRoom("");
+            form.elements.comment.value = "";
+        }
         track(null);
         state.time = null;
         state.noDate = false;
